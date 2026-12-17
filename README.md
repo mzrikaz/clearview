@@ -57,7 +57,8 @@ Both downloads include everything they need (ffmpeg included), so there's nothin
 | | macOS | Windows |
 |---|:---:|:---:|
 | **Export video**: save an enhanced MP4 that plays on any phone, TV or browser | ✅ | ✅ |
-| **Live enhance**: improve a video while it plays in VLC, a browser or any player | ✅ | 🚧 in progress |
+| **Live enhance**: improve a video while it plays in VLC, a browser or any player: picture | ✅ | ✅ (beta) |
+| **Live enhance**: sound | ✅ | 🚧 planned |
 
 ## Install
 
@@ -85,10 +86,10 @@ Both downloads include everything they need (ffmpeg included), so there's nothin
 5. Click **Export 30 s sample** to try it quickly, or **Export video** for the whole file.
    The result is saved next to the original as `name.clearview.mp4`: H.264 + AAC, which plays on practically every device.
 
-### Live enhance (macOS)
+### Live enhance
 1. Start playing your video in VLC, QuickTime, a browser, or any other player.
 2. In ClearView open **Live enhance**, select the player window and click **Start on …**.
-3. The enhanced picture is shown on top of the player, and its sound is replaced with the cleaned version. Clicks still go to the player.
+3. The enhanced picture is shown on top of the player, and on macOS its sound is replaced with the cleaned version. Clicks still go to the player.
    Fullscreen players work too.
 4. Use the checkboxes to switch each improvement on or off. **Split compare** shows the original on the left half.
 
@@ -98,8 +99,8 @@ The same app also works from a terminal:
 ```sh
 clearview export movie.mkv                        # → movie.clearview.mp4
 clearview export movie.mkv out.mp4 --start 600 --dur 60 --preset 2
-clearview list                                    # windows you can enhance (macOS)
-clearview VLC                                     # live-enhance the VLC window (macOS)
+clearview list                                    # windows you can enhance
+clearview VLC                                     # live-enhance the VLC window
 ```
 
 | Option | Meaning |
@@ -144,7 +145,7 @@ audio ─► crowd-scream & whistle suppressor ─► crowd-roar gate ─► Dee
          dialogue leveller (speech-aware) ─► limiter ─► loudness −16 LUFS ─► AAC ──┘
 ```
 
-Live mode on macOS captures the player window with ScreenCaptureKit and draws the enhanced picture in a click-through overlay. A Core Audio process tap takes over the player's sound, mutes the original, and plays the cleaned version in sync.
+Live mode captures the player window (macOS: ScreenCaptureKit; Windows: Windows.Graphics.Capture) and draws the enhanced picture in a click-through overlay that follows the window. On macOS a Core Audio process tap also takes over the player's sound, mutes the original, and plays the cleaned version in sync.
 
 ## Credits
 
