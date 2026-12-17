@@ -1,0 +1,9 @@
+/target
+/dist
+# Local test clips and recordings (not ours to publish)
+/samples
+# ffmpeg binaries fetched for packaging
+/packaging/ffmpeg-mac
+/packaging/ffmpeg-windows
+/tmp
+.DS_Store

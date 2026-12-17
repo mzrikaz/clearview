@@ -1,0 +1,52 @@
+[package]
+name = "clearview"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Developer tuning commands (probe, replay, audiotest, audiofile, videofile, image) and
+# logging. Off in release builds so the app ships only what users need.
+dev-tools = ["dep:env_logger", "dep:image"]
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu_no_default_features"] }
+rfd = "0.18.0"
+anyhow = "1.0.105"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+env_logger = { version = "0.11.13", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
+log = { version = "0.4.35", features = ["release_max_level_off"] }
+pollster = "1.0.3"
+realfft = "3.5.1"
+# Only the GPU backends we use: Metal (macOS) and DirectX 12 (Windows).
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "metal", "dx12", "parking_lot"] }
+df = { package = "deep_filter", git = "https://github.com/Rikorose/DeepFilterNet", features = ["tract", "default-model"] }
+ndarray = "0.15"
+# DeepFilterNet is built against ndarray 0.15; tract switched to ndarray 0.16 in 0.21.7
+tract-core = "=0.21.4"
+tract-onnx = "=0.21.4"
+tract-pulse = "=0.21.4"
+tract-hir = "=0.21.4"
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+rtrb = "0.4.1"
+winit = "0.30"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = ["NSWorkspace", "NSRunningApplication", "NSApplication", "NSResponder", "NSView", "NSWindow"] }
+objc2-core-audio = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = { version = "0.3.2", features = ["CFDictionary"] }
+objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSValue", "NSString", "NSDictionary", "NSUUID"] }
+screencapturekit = { version = "12.0.2", features = ["macos_14_0"] }
+
+[profile.release]
+# Small, fast binaries for distribution: whole-program optimisation drops every unused
+# function from our code and the dependencies.
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
