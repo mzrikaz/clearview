@@ -1,0 +1,10 @@
+ClearView bundles a copy of FFmpeg (https://ffmpeg.org) to read and write video files.
+
+The bundled ffmpeg is a static build licensed under the GNU General Public License
+version 3 (it includes the x264 H.264 encoder). Its source code is available from
+https://ffmpeg.org/download.html. Builds used:
+  - Windows: https://github.com/BtbN/FFmpeg-Builds
+  - macOS:   https://ffmpeg.martin-riedl.de
+
+ClearView also uses DeepFilterNet (https://github.com/Rikorose/DeepFilterNet,
+MIT / Apache-2.0) for AI noise suppression.
