@@ -737,14 +737,14 @@ mod tests {
 }
 
 /// Wraps a processor and keeps a copy of what went in and came out (for A/B listening).
-#[cfg(feature = "dev-tools")]
+#[cfg(all(target_os = "macos", feature = "dev-tools"))]
 pub struct Recorder {
     pub inner: Box<dyn Processor>,
     pub input: Arc<std::sync::Mutex<Vec<f32>>>,
     pub output: Arc<std::sync::Mutex<Vec<f32>>>,
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(all(target_os = "macos", feature = "dev-tools"))]
 impl Processor for Recorder {
     fn process(&mut self, block: &mut [f32]) {
         self.input.lock().unwrap().extend_from_slice(block);

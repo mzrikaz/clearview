@@ -207,14 +207,13 @@ pub fn probe(query: &str) -> anyhow::Result<()> {
     // ScreenCaptureKit streams need the app's window-server connection set up.
     let mtm = objc2::MainThreadMarker::new().expect("probe must run on the main thread");
     let _app = objc2_app_kit::NSApplication::sharedApplication(mtm);
-    let target = capture::find(query)?;
-    let info = capture::target_info(&target);
+    let info = capture::find(query)?;
     println!("Probing {} — \"{}\" for 6 s (keep the video playing)…", info.app, info.title);
     let shared: capture::Shared = Default::default();
     let log: Arc<Mutex<Vec<([f32; BANDS], f32, f32)>>> = Default::default();
     let (s2, l2) = (shared.clone(), log.clone());
     let stream = capture::start(
-        &target,
+        info.id,
         (info.w * 2.0) as u32,
         (info.h * 2.0) as u32,
         shared.clone(),

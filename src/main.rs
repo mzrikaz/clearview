@@ -1,12 +1,10 @@
 // Release builds on Windows are GUI apps (no console window); the CLI still works when
 // started from a terminal.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-// Live-mode helpers are only wired up on macOS so far.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 mod analysis;
 mod audio;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod capture;
 mod dsp;
 mod flicker;
@@ -14,7 +12,7 @@ mod gpu;
 mod gui;
 #[cfg(feature = "dev-tools")]
 mod offline;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod overlay;
 mod video;
 
@@ -51,7 +49,7 @@ fn main() -> anyhow::Result<()> {
             println!("{DEV_USAGE}");
             Ok(())
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         Some("list") => {
             for t in capture::list()? {
                 println!("{:>6}  {:<20} {}  ({}x{})", t.id, t.app, t.title, t.w, t.h);
@@ -77,9 +75,9 @@ fn main() -> anyhow::Result<()> {
             let split = args.iter().any(|a| a == "--split");
             offline::run(&args[1], &args[2], split, 1.0)
         }
-        #[cfg(not(target_os = "macos"))]
-        Some(other) => anyhow::bail!("unknown command '{other}' (live mode is macOS-only for now)\n\n{USAGE}"),
-        #[cfg(target_os = "macos")]
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Some(other) => anyhow::bail!("unknown command '{other}' (live mode needs macOS or Windows)\n\n{USAGE}"),
+        #[cfg(any(target_os = "macos", windows))]
         Some(query) => overlay::run(query, args.iter().any(|a| a == "--pin"), !args.iter().any(|a| a == "--no-audio")),
     }
 }
@@ -89,8 +87,7 @@ fn main() -> anyhow::Result<()> {
 /// print levels; with --record, save before/after WAVs to samples/ for listening.
 fn audio_test(query: &str, record: bool) -> anyhow::Result<()> {
     use std::sync::{Arc, Mutex};
-    let target = capture::find(query)?;
-    let info = capture::target_info(&target);
+    let info = capture::find(query)?;
     let controls = dsp::Controls::defaults(false);
     let (rin, rout): (Arc<Mutex<Vec<f32>>>, Arc<Mutex<Vec<f32>>>) = Default::default();
     let (c2, i2, o2) = (controls.clone(), rin.clone(), rout.clone());

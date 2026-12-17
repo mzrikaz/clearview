@@ -3,14 +3,34 @@
 
 use crate::capture::{self, Shared, TargetInfo};
 use crate::gpu::Enhancer;
-use screencapturekit::prelude::*;
 use std::sync::Arc;
 use std::time::Duration;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::dpi::{Position, Size};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+#[cfg(target_os = "macos")]
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS};
+#[cfg(windows)]
+use winit::platform::windows::WindowAttributesExtWindows;
+
+// Window coordinates from the capture backend: points on macOS, pixels on Windows.
+#[cfg(target_os = "macos")]
+fn pos(x: f64, y: f64) -> Position {
+    winit::dpi::LogicalPosition::new(x, y).into()
+}
+#[cfg(target_os = "macos")]
+fn size(w: f64, h: f64) -> Size {
+    winit::dpi::LogicalSize::new(w, h).into()
+}
+#[cfg(windows)]
+fn pos(x: f64, y: f64) -> Position {
+    winit::dpi::PhysicalPosition::new(x as i32, y as i32).into()
+}
+#[cfg(windows)]
+fn size(w: f64, h: f64) -> Size {
+    winit::dpi::PhysicalSize::new(w as u32, h as u32).into()
+}
 use winit::window::{Window, WindowId, WindowLevel};
 
 #[derive(Debug)]
@@ -33,12 +53,11 @@ struct Gpu {
 
 struct App {
     proxy: EventLoopProxy<Event>,
-    target: SCWindow,
     info: TargetInfo,
     shared: Shared,
     window: Option<Arc<Window>>,
     gpu: Option<Gpu>,
-    stream: Option<SCStream>,
+    stream: Option<capture::Stream>,
     enabled: bool,
     mode: f32,
     strength: f32,
@@ -53,16 +72,6 @@ struct App {
     /// Live audio clean-up (kept alive for the whole session; dropping it un-mutes the player).
     audio: Option<crate::audio::Session>,
     audio_controls: std::sync::Arc<crate::dsp::Controls>,
-}
-
-fn activate(pid: i32) {
-    if let Some(app) = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-        app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
-    }
-}
-
-fn frontmost_pid() -> Option<i32> {
-    objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
 }
 
 impl App {
@@ -108,8 +117,8 @@ impl App {
             "d" => self.denoise = !self.denoise,
             "f" => self.deflicker = !self.deflicker,
             "q" => {
-                if let Some(s) = &self.stream {
-                    let _ = s.stop_capture();
+                if let Some(s) = self.stream.take() {
+                    capture::stop(s);
                 }
                 self.audio = None;
                 el.exit();
@@ -128,7 +137,7 @@ impl App {
     fn update_visibility(&mut self) {
         // Only cover the player while you're actually watching it (it's the front app);
         // switch to another app and the overlay steps aside.
-        let fpid = frontmost_pid();
+        let fpid = capture::frontmost_pid();
         if fpid != Some(std::process::id() as i32) {
             self.player_front = fpid == Some(self.info.pid);
         }
@@ -147,7 +156,7 @@ impl App {
         let (w_px, h_px) = self.px(scale);
         let (p1, p2) = (self.proxy.clone(), self.proxy.clone());
         let stream = capture::start(
-            &self.target,
+            self.info.id,
             w_px,
             h_px,
             self.shared.clone(),
@@ -212,16 +221,20 @@ impl ApplicationHandler<Event> for App {
             .with_resizable(false)
             .with_active(false)
             .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_position(LogicalPosition::new(self.info.x, self.info.y))
-            .with_inner_size(LogicalSize::new(self.info.w, self.info.h))
-            .with_has_shadow(false);
+            .with_position(pos(self.info.x, self.info.y))
+            .with_inner_size(size(self.info.w, self.info.h));
+        #[cfg(target_os = "macos")]
+        let attrs = attrs.with_has_shadow(false);
+        #[cfg(windows)]
+        let attrs = attrs.with_skip_taskbar(true);
         let window = Arc::new(el.create_window(attrs).expect("create overlay window"));
         // Clicks, scrolls and keys go straight through to the player underneath.
         let _ = window.set_cursor_hittest(false);
+        #[cfg(target_os = "macos")]
         follow_into_fullscreen(&window);
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
+            backends: wgpu::Backends::PRIMARY,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = instance.create_surface(window.clone()).expect("surface");
@@ -257,7 +270,7 @@ impl ApplicationHandler<Event> for App {
 
         self.window = Some(window);
         // Hand focus back to the player so the overlay shows right away and keys go to it.
-        activate(self.info.pid);
+        capture::activate(self.info.pid);
         if let Err(e) = self.start_capture() {
             eprintln!("{e}");
             el.exit();
@@ -286,10 +299,7 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Restart => {
                 // Re-resolve the window (its SCWindow handle may be stale) and start again.
-                match capture::find(&self.info.id.to_string()).and_then(|w| {
-                    self.target = w;
-                    self.start_capture()
-                }) {
+                match capture::find(&self.info.id.to_string()).and_then(|_| self.start_capture()) {
                     Ok(()) => println!("[clearview] reconnected"),
                     Err(e) => {
                         println!("[clearview] reconnect failed ({e}), retrying…");
@@ -312,10 +322,10 @@ impl ApplicationHandler<Event> for App {
                 
                 self.info = t;
                 if moved {
-                    window.set_outer_position(LogicalPosition::new(self.info.x, self.info.y));
+                    window.set_outer_position(pos(self.info.x, self.info.y));
                 }
                 if resized {
-                    let _ = window.request_inner_size(LogicalSize::new(self.info.w, self.info.h));
+                    let _ = window.request_inner_size(size(self.info.w, self.info.h));
                     if let Some(s) = &self.stream {
                         let (w, h) = self.px(window.scale_factor());
                         capture::resize(s, w, h);
@@ -343,8 +353,7 @@ impl ApplicationHandler<Event> for App {
 }
 
 pub fn run(query: &str, pin: bool, with_audio: bool) -> anyhow::Result<()> {
-    let target = capture::find(query)?;
-    let info = capture::target_info(&target);
+    let info = capture::find(query)?;
     println!("Enhancing: {} — \"{}\" ({}x{} pt, id {})", info.app, info.title, info.w, info.h, info.id);
     println!("video keys (type + Enter): [Enter]/o on-off, c split-compare, b original, s sharpen on/off, d grain removal, f flicker fix, + / - strength, q quit");
 
@@ -374,8 +383,10 @@ pub fn run(query: &str, pin: bool, with_audio: bool) -> anyhow::Result<()> {
         None
     };
 
+    #[allow(unused_mut)]
     let mut builder = EventLoop::<Event>::with_user_event();
     // No Dock icon, never steals focus from the video player.
+    #[cfg(target_os = "macos")]
     builder.with_activation_policy(ActivationPolicy::Accessory);
     let el = builder.build()?;
     el.set_control_flow(ControlFlow::Wait);
@@ -409,7 +420,6 @@ pub fn run(query: &str, pin: bool, with_audio: bool) -> anyhow::Result<()> {
 
     let mut app = App {
         proxy: el.create_proxy(),
-        target,
         info,
         shared: Default::default(),
         window: None,
@@ -433,6 +443,7 @@ pub fn run(query: &str, pin: bool, with_audio: bool) -> anyhow::Result<()> {
 /// A player in macOS fullscreen lives on its own Space, where normal windows never
 /// appear. Let the overlay join every Space as a fullscreen helper so it stays on top of
 /// the player there too.
+#[cfg(target_os = "macos")]
 fn follow_into_fullscreen(window: &Window) {
     use objc2_app_kit::{NSView, NSWindowCollectionBehavior};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};

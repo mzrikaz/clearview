@@ -1,45 +1,10 @@
-//! ScreenCaptureKit window capture + window tracking.
+//! macOS backend: ScreenCaptureKit window capture + window tracking.
 
-use crate::analysis::{self, Params, Tuning, VideoArea};
+use super::{ingest, Shared, TargetInfo};
 use screencapturekit::cm::CMSampleBufferExt;
 use screencapturekit::cv::CVPixelBufferLockFlags;
 use screencapturekit::prelude::*;
-use std::sync::{Arc, Mutex};
 
-/// Latest captured frame, plus smoothed correction parameters.
-#[derive(Default)]
-pub struct Frame {
-    pub data: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-    pub stride: u32,
-    pub params: Params,
-    pub fresh: bool,
-    count: u64,
-    area: Option<VideoArea>,
-    /// Mean brightness of the video area in the previous frame (for scene-cut detection).
-    last_mean: f32,
-    deflicker: Option<crate::flicker::Deflicker>,
-    /// Per-band deflicker gains for the newest frame (empty = none yet).
-    pub flicker: Vec<f32>,
-    /// The newest frame starts a new scene (denoise history must restart).
-    pub cut: bool,
-}
-
-pub type Shared = Arc<Mutex<Frame>>;
-
-#[derive(Clone, Debug)]
-pub struct TargetInfo {
-    pub id: u32,
-    pub pid: i32,
-    pub app: String,
-    pub title: String,
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-    pub on_screen: bool,
-}
 
 fn info(w: &SCWindow) -> TargetInfo {
     let f = w.frame();
@@ -78,7 +43,11 @@ pub fn list() -> anyhow::Result<Vec<TargetInfo>> {
 }
 
 /// Find a window by numeric id, or by case-insensitive substring of app name / title.
-pub fn find(query: &str) -> anyhow::Result<SCWindow> {
+pub fn find(query: &str) -> anyhow::Result<TargetInfo> {
+    find_window(query).map(|w| info(&w))
+}
+
+fn find_window(query: &str) -> anyhow::Result<SCWindow> {
     let content = shareable()?;
     let windows = content.windows();
     if let Ok(id) = query.parse::<u32>() {
@@ -105,9 +74,6 @@ pub fn find(query: &str) -> anyhow::Result<SCWindow> {
         .ok_or_else(|| anyhow::anyhow!("no window matching '{query}' (try `clearview list`)"))
 }
 
-pub fn target_info(w: &SCWindow) -> TargetInfo {
-    info(w)
-}
 
 /// Re-query a window's current frame/visibility by id. None if it closed.
 pub fn track(id: u32) -> Option<TargetInfo> {
@@ -116,7 +82,6 @@ pub fn track(id: u32) -> Option<TargetInfo> {
 
 struct Handler {
     shared: Shared,
-    tuning: Tuning,
     on_frame: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -132,46 +97,7 @@ impl SCStreamOutputTrait for Handler {
         if w == 0 || h == 0 {
             return;
         }
-        let Ok(mut f) = self.shared.lock() else { return };
-        f.data.clear();
-        f.data.extend_from_slice(src);
-        f.width = w;
-        f.height = h;
-        f.stride = stride;
-        // Every frame: band brightness → scene-cut detection + deflicker gains.
-        let rect = f.area.as_ref().map(|a| a.rect).unwrap_or([0.0, 0.0, 1.0, 1.0]);
-        let bands = crate::flicker::band_means(&f.data, w, h, stride, rect);
-        let mean = bands.iter().sum::<f32>() / bands.len() as f32;
-        let cut = f.count == 0 || (mean - f.last_mean).abs() > 0.06 + 0.15 * f.last_mean;
-        f.last_mean = mean;
-        let d = f.deflicker.get_or_insert_with(crate::flicker::Deflicker::new);
-        d.update(&bands);
-        // Real camcorder flicker is a few percent; cap the correction so a bright object
-        // moving vertically can never be "corrected" into a visible pumping band.
-        let gains: Vec<f32> = d.gains.iter().map(|g| g.clamp(0.95, 1.05)).collect();
-        f.flicker = gains;
-        f.cut |= cut;
-        // Re-analyse every 3rd frame (or at a cut); smooth to avoid flicker.
-        if f.count % 3 == 0 || cut {
-            let mut area = f.area.take().unwrap_or_else(VideoArea::new);
-            if area.update(&f.data, w, h, stride) {
-                log::info!("video area: {:?}", area.rect);
-            }
-            let rect = area.rect;
-            f.area = Some(area);
-            let next = analysis::analyze_region(&f.data, w, h, stride, self.tuning, rect);
-            // Scene cut → jump straight to the new scene's correction. Easing in over
-            // ~0.5 s after every cut would read as a "blink"/pulse in fast-cut videos.
-            if cut { log::debug!("scene cut → snap grading"); }
-            let alpha = if f.count == 0 || cut { 1.0 } else { 0.12 };
-            let (mode, strength) = (f.params.mode, f.params.strength);
-            f.params = analysis::smooth(&f.params, &next, alpha);
-            f.params.mode = mode;
-            f.params.strength = if f.count == 0 { 1.0 } else { strength };
-        }
-        f.count += 1;
-        f.fresh = true;
-        drop(f);
+        ingest(&self.shared, src, w, h, stride);
         (self.on_frame)();
     }
 }
@@ -203,21 +129,27 @@ impl SCStreamDelegateTrait for Delegate {
     }
 }
 
+/// A running capture; stops when dropped.
+pub type Stream = SCStream;
+
+/// Capture window `id` at `w_px`×`h_px`, calling `on_frame` after each frame is stored in
+/// `shared` and `on_error` if macOS drops the session.
 pub fn start(
-    window: &SCWindow,
+    id: u32,
     w_px: u32,
     h_px: u32,
     shared: Shared,
     on_frame: impl Fn() + Send + Sync + 'static,
     on_error: impl Fn(String) + Send + Sync + 'static,
 ) -> anyhow::Result<SCStream> {
-    let filter = SCContentFilter::create().with_window(window).build().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let window = find_window(&id.to_string())?;
+    let filter = SCContentFilter::create().with_window(&window).build().map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let delegate = Delegate { on_error: Box::new(on_error) };
     let mut stream =
         SCStream::new_with_delegate(&filter, &config(w_px, h_px), delegate).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     stream
         .add_output_handler(
-            Handler { shared, tuning: Tuning::default(), on_frame: Box::new(on_frame) },
+            Handler { shared, on_frame: Box::new(on_frame) },
             SCStreamOutputType::Screen,
         )
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -228,5 +160,21 @@ pub fn start(
 pub fn resize(stream: &SCStream, w_px: u32, h_px: u32) {
     if let Err(e) = stream.update_configuration(&config(w_px, h_px)) {
         log::warn!("resize capture: {e:?}");
+    }
+}
+
+pub fn stop(stream: Stream) {
+    let _ = stream.stop_capture();
+}
+
+/// Process id of the app in front.
+pub fn frontmost_pid() -> Option<i32> {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication().map(|a| a.processIdentifier())
+}
+
+/// Bring an app to the front (hands focus back to the player).
+pub fn activate(pid: i32) {
+    if let Some(app) = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
     }
 }

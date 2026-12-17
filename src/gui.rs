@@ -69,7 +69,7 @@ struct App {
     preview_err: Option<String>,
     split: f32,
     job: Job,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     live: live::Live,
 }
 
@@ -92,7 +92,7 @@ impl App {
             preview_err: None,
             split: 0.5,
             job: Job::Idle,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             live: Default::default(),
         }
     }
@@ -395,20 +395,20 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Export => self.export_tab(ui),
             Tab::Live => {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 self.live.ui(ui);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", windows)))]
                 {
                     ui.add_space(30.0);
-                    ui.heading("Live enhance is coming to Windows");
-                    ui.label("For now, use Export video: it makes an enhanced copy that plays anywhere.");
+                    ui.heading("Live enhance needs macOS or Windows");
+                    ui.label("Use Export video: it makes an enhanced copy that plays anywhere.");
                 }
             }
         });
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod live {
     //! Live mode runs the existing overlay as a child process (it needs its own event
     //! loop) and drives it with the same one-letter commands as the terminal.
@@ -472,7 +472,14 @@ mod live {
         fn start(&mut self, id: u32, name: String) {
             self.stop();
             let exe = std::env::current_exe().unwrap_or_else(|_| "clearview".into());
-            match Command::new(exe).arg(id.to_string()).env("CLEARVIEW_CHILD", "1").stdin(Stdio::piped()).spawn() {
+            let mut cmd = Command::new(exe);
+            cmd.arg(id.to_string()).env("CLEARVIEW_CHILD", "1").stdin(Stdio::piped());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            match cmd.spawn() {
                 Ok(mut c) => {
                     let stdin = c.stdin.take().unwrap();
                     let (windows, error) = (self.windows.take(), None);
@@ -498,11 +505,21 @@ mod live {
             // Child exited by itself (window closed, permission missing…)?
             if let Some((c, _, _)) = &mut self.child {
                 if let Ok(Some(st)) = c.try_wait() {
-                    self.error = (!st.success()).then(|| "Live mode stopped (check Screen Recording permission).".into());
+                    self.error = (!st.success()).then(|| {
+                        if cfg!(target_os = "macos") {
+                            "Live mode stopped (check Screen Recording permission).".into()
+                        } else {
+                            "Live mode stopped.".into()
+                        }
+                    });
                     self.child = None;
                 }
             }
-            ui.label("Enhances a video while it plays in another app (VLC, a browser, …): picture and sound.");
+            ui.label(if cfg!(target_os = "macos") {
+                "Enhances a video while it plays in another app (VLC, a browser, …): picture and sound."
+            } else {
+                "Enhances the picture of a video while it plays in another app (VLC, a browser, …)."
+            });
             ui.add_space(6.0);
             if self.windows.is_none() {
                 self.windows = Some(crate::capture::list().map_err(|e| e.to_string()));
@@ -558,6 +575,7 @@ mod live {
                 return;
             }
             let mut cmds: Vec<&str> = vec![];
+            let sound = cfg!(target_os = "macos");
             ui.columns(2, |c| {
                 c[0].strong("Picture");
                 if c[0].checkbox(&mut self.enhance, "Enhance").changed() {
@@ -574,6 +592,9 @@ mod live {
                 }
                 if c[0].checkbox(&mut self.sharpen, "Sharpen").changed() {
                     cmds.push("s");
+                }
+                if !sound {
+                    return;
                 }
                 c[1].strong("Sound");
                 if c[1].checkbox(&mut self.clean_audio, "Clean audio").changed() {
