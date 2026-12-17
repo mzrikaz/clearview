@@ -1,0 +1,90 @@
+name: Release
+
+# Push a version tag (e.g. `git tag v0.1.0 && git push --tags`) to build the apps and
+# publish them on the GitHub Releases page.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS app (Apple Silicon + Intel)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Fetch static ffmpeg (universal)
+        run: |
+          mkdir -p packaging/ffmpeg-mac tmp
+          for arch in arm64 amd64; do
+            curl -fsSL --retry 5 --retry-all-errors -o tmp/ffmpeg-$arch.zip \
+              "https://ffmpeg.martin-riedl.de/redirect/latest/macos/$arch/release/ffmpeg.zip"
+            unzip -o -q tmp/ffmpeg-$arch.zip -d tmp/$arch
+          done
+          lipo -create tmp/arm64/ffmpeg tmp/amd64/ffmpeg -output packaging/ffmpeg-mac/ffmpeg
+          chmod +x packaging/ffmpeg-mac/ffmpeg
+      - name: Build app
+        run: ./package.sh mac --universal
+      - name: Zip
+        run: ditto -c -k --keepParent dist/ClearView.app dist/ClearView-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/ClearView-macOS.zip
+
+  windows:
+    name: Windows app (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Fetch static ffmpeg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force tmp | Out-Null
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 -OutFile tmp/ffmpeg.zip `
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+          Expand-Archive tmp/ffmpeg.zip -DestinationPath tmp/ffmpeg
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/ClearView-Windows"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/clearview.exe "$out/ClearView.exe"
+          Get-ChildItem tmp/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1 | Copy-Item -Destination $out
+          Copy-Item packaging/THIRD_PARTY.txt $out
+          Compress-Archive -Path "$out/*" -DestinationPath dist/ClearView-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/ClearView-Windows.zip
+
+  publish:
+    name: Publish release
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ClearView-macOS.zip
+            dist/ClearView-Windows.zip
+          generate_release_notes: true
