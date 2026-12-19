@@ -282,12 +282,25 @@ impl Enhancer {
     }
 }
 
-/// Create a headless Metal device (used by the offline image mode).
+/// Create a headless GPU device for preview and export: Metal on macOS, DirectX 12 on
+/// Windows. If no hardware adapter is usable (old or driverless GPUs), fall back to the
+/// system's software adapter (WARP on Windows) so the app still works, only slower.
 pub fn headless_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::METAL,
+        backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+    let hardware = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }));
+    let adapter = match hardware {
+        Ok(a) => a,
+        Err(e) => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: true,
+            ..Default::default()
+        }))
+        .map_err(|_| e)?,
+    };
     Ok(pollster::block_on(adapter.request_device(&Default::default()))?)
 }
