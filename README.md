@@ -127,11 +127,13 @@ cargo test                          # unit tests
 Developer tools for tuning (flicker probe, audio and video measurement commands) are left out of release builds. Enable them with `--features dev-tools`.
 
 ### Releasing
-Push a version tag. GitHub Actions builds both apps (universal macOS + Windows x64), bundles ffmpeg and publishes them on the Releases page:
+Bump `version` in `Cargo.toml`, commit, then push a matching tag. GitHub Actions builds both apps (universal macOS + Windows x64), bundles ffmpeg and publishes them on the Releases page:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.1.1 && git push origin v0.1.1
 ```
+
+The app checks the latest release when it starts and offers **Update and restart**, which downloads the zip for its platform and replaces itself. The release fails if the tag and `Cargo.toml` versions differ, since the app compares the two.
 
 ## How it works
 

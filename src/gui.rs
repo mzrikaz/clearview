@@ -1,6 +1,7 @@
 //! The ClearView app window (egui): export a video to an enhanced MP4, and (macOS) run
 //! the live enhancer on a player window.
 
+use crate::update::{self, Update};
 use crate::video::{self, ExportJob, Progress};
 use eframe::egui;
 use std::sync::atomic::Ordering;
@@ -56,7 +57,19 @@ enum Job {
     Failed(String),
 }
 
+/// Where the "new version available" banner is.
+enum UpdateState {
+    Checking(Receiver<Option<Update>>),
+    Hidden,
+    Available(Update),
+    Installing(Update, Receiver<Result<std::path::PathBuf, String>>),
+    /// Installed; restart once no export is running.
+    Ready(std::path::PathBuf),
+    Failed(Update, String),
+}
+
 struct App {
+    update: UpdateState,
     tab: Tab,
     input: Option<String>,
     info: Option<Result<video::Info, String>>,
@@ -79,7 +92,9 @@ impl App {
             style.spacing.item_spacing = egui::vec2(10.0, 8.0);
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
         });
+        std::thread::spawn(update::cleanup);
         Self {
+            update: UpdateState::Checking(update::check()),
             tab: Tab::Export,
             input: None,
             info: None,
@@ -184,6 +199,33 @@ impl App {
                     Err(e) => Job::Failed(e),
                 };
             }
+        }
+        match &self.update {
+            UpdateState::Checking(rx) => match rx.try_recv() {
+                Ok(Some(u)) => self.update = UpdateState::Available(u),
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.update = UpdateState::Hidden,
+                Err(_) => {}
+            },
+            UpdateState::Installing(..) => {
+                let UpdateState::Installing(u, rx) = std::mem::replace(&mut self.update, UpdateState::Hidden) else { unreachable!() };
+                self.update = match rx.try_recv() {
+                    Ok(Ok(target)) => UpdateState::Ready(target),
+                    Ok(Err(e)) => UpdateState::Failed(u, e),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => UpdateState::Failed(u, "the update stopped unexpectedly".into()),
+                    Err(_) => UpdateState::Installing(u, rx),
+                };
+            }
+            _ => {}
+        }
+        if let UpdateState::Ready(target) = &self.update {
+            if !matches!(self.job, Job::Running { .. }) {
+                update::relaunch(target);
+                self.update = UpdateState::Hidden;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        if matches!(self.update, UpdateState::Checking(_) | UpdateState::Installing(..)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         if self.preview_rx.is_some() || matches!(self.job, Job::Running { .. }) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -369,6 +411,63 @@ impl App {
     }
 }
 
+impl App {
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.update, UpdateState::Checking(_) | UpdateState::Hidden) {
+            return;
+        }
+        let exporting = matches!(self.job, Job::Running { .. });
+        let mut next = None;
+        egui::Panel::top("update").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| match &self.update {
+                UpdateState::Available(u) => {
+                    ui.label(format!("ClearView {} is available (you have {}).", u.version, env!("CARGO_PKG_VERSION")));
+                    if ui.button("Update and restart").clicked() {
+                        let (tx, rx) = channel();
+                        let job = Update { version: u.version.clone() };
+                        std::thread::spawn(move || {
+                            let _ = tx.send(update::install(&job));
+                        });
+                        next = Some(UpdateState::Installing(Update { version: u.version.clone() }, rx));
+                    }
+                    if ui.link("What's new").clicked() {
+                        update::open_url(&u.notes_url());
+                    }
+                    if ui.small_button("Later").clicked() {
+                        next = Some(UpdateState::Hidden);
+                    }
+                }
+                UpdateState::Installing(u, _) => {
+                    ui.spinner();
+                    ui.label(format!("Downloading ClearView {}…", u.version));
+                }
+                UpdateState::Ready(_) => {
+                    ui.label(if exporting {
+                        "Update installed. ClearView will restart when the export finishes."
+                    } else {
+                        "Restarting…"
+                    });
+                }
+                UpdateState::Failed(u, e) => {
+                    ui.colored_label(egui::Color32::from_rgb(220, 80, 80), format!("Update failed: {e}"));
+                    if ui.button("Download manually").clicked() {
+                        update::open_url(&u.download_url());
+                    }
+                    if ui.small_button("Close").clicked() {
+                        next = Some(UpdateState::Hidden);
+                    }
+                }
+                UpdateState::Checking(_) | UpdateState::Hidden => {}
+            });
+            ui.add_space(4.0);
+        });
+        if let Some(n) = next {
+            self.update = n;
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
@@ -392,6 +491,7 @@ impl eframe::App for App {
             });
             ui.add_space(2.0);
         });
+        self.update_banner(ui);
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Export => self.export_tab(ui),
             Tab::Live => {

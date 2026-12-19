@@ -10,6 +10,7 @@ mod dsp;
 mod flicker;
 mod gpu;
 mod gui;
+mod update;
 #[cfg(feature = "dev-tools")]
 mod offline;
 #[cfg(any(target_os = "macos", windows))]
